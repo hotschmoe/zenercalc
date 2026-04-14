@@ -11,10 +11,16 @@ pub fn build(b: *std.Build) void {
     // what target to build for. Here we do not override the defaults, which
     // means any target is allowed, and the default is native. Other options
     // for restricting supported target set are available.
-    const target = b.standardTargetOptions(.{});
-    // Standard optimization options allow the person running `zig build` to select
-    // between Debug, ReleaseSafe, ReleaseFast, and ReleaseSmall. Here we do not
-    // set a preferred release mode, allowing the user to decide how to optimize.
+    const target = blk: {
+        var t = b.standardTargetOptions(.{});
+        // Zig's native CPU detection on Windows ARM64 misses i8mm (FEAT_I8MM).
+        // The Snapdragon X Elite (Oryon) supports it -- enable for native aarch64 builds.
+        if (t.result.cpu.arch == .aarch64) {
+            t.query.cpu_features_add.addFeature(@intFromEnum(std.Target.aarch64.Feature.i8mm));
+            t.result.cpu.features.addFeature(@intFromEnum(std.Target.aarch64.Feature.i8mm));
+        }
+        break :blk t;
+    };
     const optimize = b.standardOptimizeOption(.{});
     // It's also possible to define more custom flags to toggle optional features
     // of this build script using `b.option()`. All defined flags (including
@@ -142,15 +148,28 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&run_mod_tests.step);
     test_step.dependOn(&run_exe_tests.step);
 
-    // Just like flags, top level steps are also listed in the `--help` menu.
-    //
-    // The Zig build system is entirely implemented in userland, which means
-    // that it cannot hook into private compiler APIs. All compilation work
-    // orchestrated by the build system will result in other Zig compiler
-    // subcommands being invoked with the right flags defined. You can observe
-    // these invocations when one fails (or you pass a flag to increase
-    // verbosity) to validate assumptions and diagnose problems.
-    //
-    // Lastly, the Zig build system is relatively simple and self-contained,
-    // and reading its source code will allow you to master it.
+    // --- wgpu UI executable (experimental) ---
+    const wgpu_dep = b.dependency("wgpu-native", .{});
+
+    const ui_mod = b.createModule(.{
+        .root_source_file = b.path("src/ui/main.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    ui_mod.addIncludePath(wgpu_dep.path("include/webgpu"));
+    ui_mod.addLibraryPath(wgpu_dep.path("lib"));
+    ui_mod.linkSystemLibrary("wgpu_native.dll", .{});
+
+    const ui_exe = b.addExecutable(.{ .name = "zenercalc-ui", .root_module = ui_mod });
+
+    const install_ui = b.addInstallArtifact(ui_exe, .{});
+    const install_dll = b.addInstallBinFile(wgpu_dep.path("lib/wgpu_native.dll"), "wgpu_native.dll");
+
+    const ui_run = b.addRunArtifact(ui_exe);
+    ui_run.step.dependOn(&install_ui.step);
+    ui_run.step.dependOn(&install_dll.step);
+    if (b.args) |args| ui_run.addArgs(args);
+
+    const ui_step = b.step("ui", "Run ZenerCalc UI (wgpu + Win32)");
+    ui_step.dependOn(&ui_run.step);
 }
