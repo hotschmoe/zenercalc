@@ -1,5 +1,4 @@
 // wgpu-native Renderer -- instance, surface, adapter, device, render pass.
-// Follows the same @cImport pattern as trident/src/gpu/backend.zig.
 
 const std = @import("std");
 const win32 = @import("win32.zig");
@@ -79,29 +78,24 @@ pub const Renderer = struct {
         defer c.wgpuTextureViewRelease(view);
 
         const encoder = c.wgpuDeviceCreateCommandEncoder(self.device, null) orelse return;
+        defer c.wgpuCommandEncoderRelease(encoder);
 
-        // Steel blue -- structural engineering vibes
         var color_attachment = std.mem.zeroes(c.WGPURenderPassColorAttachment);
         color_attachment.view = view;
         color_attachment.loadOp = c.WGPULoadOp_Clear;
         color_attachment.storeOp = c.WGPUStoreOp_Store;
-        color_attachment.clearValue = .{ .r = 0.18, .g = 0.30, .b = 0.47, .a = 1.0 };
+        color_attachment.clearValue = .{ .r = 0.18, .g = 0.30, .b = 0.47, .a = 1.0 }; // steel blue
         color_attachment.depthSlice = 0xFFFFFFFF; // WGPU_DEPTH_SLICE_UNDEFINED
 
         var render_pass_desc = std.mem.zeroes(c.WGPURenderPassDescriptor);
         render_pass_desc.colorAttachmentCount = 1;
         render_pass_desc.colorAttachments = &color_attachment;
 
-        const pass = c.wgpuCommandEncoderBeginRenderPass(encoder, &render_pass_desc) orelse {
-            c.wgpuCommandEncoderRelease(encoder);
-            return;
-        };
+        const pass = c.wgpuCommandEncoderBeginRenderPass(encoder, &render_pass_desc) orelse return;
         c.wgpuRenderPassEncoderEnd(pass);
         c.wgpuRenderPassEncoderRelease(pass);
 
         const command = c.wgpuCommandEncoderFinish(encoder, null);
-        c.wgpuCommandEncoderRelease(encoder);
-
         c.wgpuQueueSubmit(self.queue, 1, &command);
         c.wgpuCommandBufferRelease(command);
 

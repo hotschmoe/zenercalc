@@ -61,8 +61,9 @@ pub const WNDCLASSEXW = extern struct {
 
 pub const WM_DESTROY: UINT = 0x0002;
 pub const WM_SIZE: UINT = 0x0005;
-pub const WM_CLOSE: UINT = 0x0010;
 pub const WM_PAINT: UINT = 0x000F;
+pub const WM_CLOSE: UINT = 0x0010;
+pub const WM_QUIT: UINT = 0x0012;
 
 pub const WS_OVERLAPPEDWINDOW: DWORD = 0x00CF0000;
 pub const WS_VISIBLE: DWORD = 0x10000000;
@@ -155,7 +156,7 @@ pub const Window = struct {
     pub fn processMessages(self: *Window) bool {
         var msg: MSG = .{};
         while (PeekMessageW(&msg, null, 0, 0, PM_REMOVE) != 0) {
-            if (msg.message == 0x0012) return false; // WM_QUIT
+            if (msg.message == WM_QUIT) return false;
             _ = TranslateMessage(&msg);
             _ = DispatchMessageW(&msg);
         }
