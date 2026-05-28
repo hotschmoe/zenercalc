@@ -27,8 +27,11 @@ const zenercalc = @import("zenercalc");
 
 const wood_beam = zenercalc.wood_beam;
 const loads_mod = zenercalc.loads;
+const wood = zenercalc.wood;
 
 const TF = teak.TextField(16);
+
+pub const MaterialKind = enum { sawn_lumber, glulam };
 
 pub const PointFieldKind = enum { p, a };
 
@@ -79,6 +82,10 @@ const AppLevel = struct {
     last_error: UiError = .none,
     point_loads: [wood_beam.max_point_loads]PointLoadModel = [_]PointLoadModel{.{}} ** wood_beam.max_point_loads,
     point_load_count: u8 = 0,
+    material_kind: MaterialKind = .sawn_lumber,
+    species: wood.Species = .douglas_fir_larch,
+    grade: wood.Grade = .no2,
+    stress_class: wood.GlulamStressClass = .@"24F-1.8E",
 
     pub const Msg = union(enum) {
         focus_set: FocusField,
@@ -88,6 +95,10 @@ const AppLevel = struct {
         remove_point_load: usize,
         cycle_point_load_type: usize,
         point_text: PointTextOp,
+        set_material_kind: MaterialKind,
+        set_species: wood.Species,
+        set_grade: wood.Grade,
+        set_stress_class: wood.GlulamStressClass,
     };
 
     pub fn update(model: anytype, msg: @This().Msg) void {
@@ -95,6 +106,10 @@ const AppLevel = struct {
             .focus_set => |f| model.focused = f,
             .focus_clear => model.focused = null,
             .compute => doCompute(model),
+            .set_material_kind => |k| model.material_kind = k,
+            .set_species => |s| model.species = s,
+            .set_grade => |g| model.grade = g,
+            .set_stress_class => |sc| model.stress_class = sc,
             .add_point_load => {
                 if (model.point_load_count >= wood_beam.max_point_loads) return;
                 model.point_loads[model.point_load_count] = .{};
@@ -190,11 +205,16 @@ fn doCompute(model: anytype) void {
     const dead = parseF64(model.dead.content()) orelse return setErr(model, .invalid_dead);
     const live = parseF64(model.live.content()) orelse return setErr(model, .invalid_live);
 
+    const material: wood.WoodMaterial = switch (model.material_kind) {
+        .sawn_lumber => .{ .sawn_lumber = .{ .species = model.species, .grade = model.grade } },
+        .glulam => .{ .glulam = .{ .stress_class = model.stress_class } },
+    };
+
     var inputs = wood_beam.Inputs{
         .span_ft = span,
         .width_in = width,
         .depth_in = depth,
-        .material = .{ .sawn_lumber = .{ .species = .douglas_fir_larch, .grade = .no2 } },
+        .material = material,
         .dead_load_plf = dead,
         .live_load_plf = live,
     };
@@ -230,7 +250,7 @@ pub fn view(m: *const Model, cb: anytype) void {
     cb.pushGroup(.{ .direction = .vertical, .padding = 16, .gap = 12 });
 
     cb.heading("ZenerCalc - Wood Beam");
-    cb.textMuted("DF-L No.2 sawn lumber, simple span, NDS 2018 ASD. Defaults: dry / normal / single member / L/360 LL / L/240 TL.");
+    cb.textMuted("Simple span, NDS 2018 ASD. Defaults: dry / normal / single member / L/360 LL / L/240 TL.");
     cb.divider();
 
     cb.pushGroup(.{ .direction = .horizontal, .padding = 0, .gap = 24 });
@@ -239,6 +259,10 @@ pub fn view(m: *const Model, cb: anytype) void {
     cb.pushGroup(.{ .direction = .vertical, .padding = 0, .gap = 8, .flex = 1 });
 
     cb.heading("Inputs");
+
+    renderMaterialSection(m, cb);
+    cb.divider();
+
     fieldRow(cb, &m.span, Msg{ .focus_set = .span }, "Span", "ft");
     fieldRow(cb, &m.width, Msg{ .focus_set = .width }, "Width", "in");
     fieldRow(cb, &m.depth, Msg{ .focus_set = .depth }, "Depth", "in");
@@ -270,6 +294,45 @@ fn fieldRow(cb: anytype, field: *const TF.Model, focus_msg: Msg, label: []const 
     cb.pushFormRow(.{ .label = label, .units = units });
     cb.textInputSelected(focus_msg, field.content(), field.cursor, field.selection_anchor, cb.theme.text_input);
     cb.popFormRow();
+}
+
+fn renderMaterialSection(m: *const Model, cb: anytype) void {
+    // Kind toggle: sawn_lumber / glulam.
+    cb.pushGroup(.{ .direction = .horizontal, .padding = 0, .gap = 6 });
+    cb.text("Material:");
+    cb.radio(Msg{ .set_material_kind = .sawn_lumber }, m.material_kind == .sawn_lumber, "Sawn lumber");
+    cb.radio(Msg{ .set_material_kind = .glulam }, m.material_kind == .glulam, "Glulam");
+    cb.popGroup();
+
+    switch (m.material_kind) {
+        .sawn_lumber => {
+            // Species row.
+            cb.pushGroup(.{ .direction = .horizontal, .padding = 0, .gap = 6 });
+            cb.text("Species:");
+            inline for (@typeInfo(wood.Species).@"enum".fields) |f| {
+                const variant: wood.Species = @enumFromInt(f.value);
+                cb.radio(Msg{ .set_species = variant }, m.species == variant, variant.code());
+            }
+            cb.popGroup();
+            // Grade row.
+            cb.pushGroup(.{ .direction = .horizontal, .padding = 0, .gap = 6 });
+            cb.text("Grade:");
+            inline for (@typeInfo(wood.Grade).@"enum".fields) |f| {
+                const variant: wood.Grade = @enumFromInt(f.value);
+                cb.radio(Msg{ .set_grade = variant }, m.grade == variant, variant.code());
+            }
+            cb.popGroup();
+        },
+        .glulam => {
+            cb.pushGroup(.{ .direction = .horizontal, .padding = 0, .gap = 6 });
+            cb.text("Stress class:");
+            inline for (@typeInfo(wood.GlulamStressClass).@"enum".fields) |f| {
+                const variant: wood.GlulamStressClass = @enumFromInt(f.value);
+                cb.radio(Msg{ .set_stress_class = variant }, m.stress_class == variant, variant.code());
+            }
+            cb.popGroup();
+        },
+    }
 }
 
 fn renderPointLoadSection(m: *const Model, cb: anytype) void {
@@ -585,4 +648,43 @@ test "doCompute with invalid point load: surfaces parse error" {
     // Leave point_loads[0].p empty -> parse fails.
     doCompute(&m);
     try std.testing.expectEqual(UiError.invalid_point_load_p, m.last_error);
+}
+
+test "default material: sawn_lumber DF-L No.2" {
+    const m: Model = .{};
+    try std.testing.expectEqual(MaterialKind.sawn_lumber, m.material_kind);
+    try std.testing.expectEqual(wood.Species.douglas_fir_larch, m.species);
+    try std.testing.expectEqual(wood.Grade.no2, m.grade);
+}
+
+test "set_material_kind: switches mode" {
+    var m: Model = .{};
+    update(&m, .{ .set_material_kind = .glulam });
+    try std.testing.expectEqual(MaterialKind.glulam, m.material_kind);
+}
+
+test "set_species + set_grade: stick on AppLevel" {
+    var m: Model = .{};
+    update(&m, .{ .set_species = .southern_pine });
+    update(&m, .{ .set_grade = .select_structural });
+    try std.testing.expectEqual(wood.Species.southern_pine, m.species);
+    try std.testing.expectEqual(wood.Grade.select_structural, m.grade);
+}
+
+test "doCompute glulam path: 24F-1.8E yields higher Fb' than DF-L No.2" {
+    // Same geometry + loads as the default sawn case, but glulam.
+    var m_sawn = initialModel();
+    doCompute(&m_sawn);
+    const sawn_fb = m_sawn.last_outputs.?.adjusted.fb_prime;
+
+    var m_glu = initialModel();
+    update(&m_glu, .{ .set_material_kind = .glulam });
+    // Use a section that's valid for glulam (5.125 x 12.0).
+    seedField(&m_glu.width, "5.125");
+    // depth = "9.25" already; glulam SC sets Fb_pos at 2400 psi unadjusted,
+    // sawn DF-L No2 = 900 psi -> after factors, glulam should clearly win.
+    doCompute(&m_glu);
+    try std.testing.expectEqual(UiError.none, m_glu.last_error);
+    const glu_fb = m_glu.last_outputs.?.adjusted.fb_prime;
+    try std.testing.expect(glu_fb > sawn_fb);
 }
