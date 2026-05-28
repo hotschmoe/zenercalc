@@ -1,4 +1,5 @@
 const std = @import("std");
+const Io = std.Io;
 const zenercalc = @import("zenercalc");
 
 const wood_beam = zenercalc.wood_beam;
@@ -10,55 +11,58 @@ const loads = zenercalc.loads;
 const nds2018 = zenercalc.nds2018;
 const aci318 = zenercalc.aci318;
 
-pub fn main() !void {
-    var gpa_impl: std.heap.GeneralPurposeAllocator(.{}) = .init;
-    defer _ = gpa_impl.deinit();
-    const gpa = gpa_impl.allocator();
+const MAX_INPUT_BYTES: usize = 1024 * 1024;
 
-    const args = try std.process.argsAlloc(gpa);
-    defer std.process.argsFree(gpa, args);
+pub fn main(init: std.process.Init) !void {
+    const gpa = init.gpa;
+    const arena = init.arena.allocator();
+    const io = init.io;
+
+    const args = try init.minimal.args.toSlice(arena);
 
     const input_bytes = if (args.len > 1)
-        try std.fs.cwd().readFileAlloc(gpa, args[1], 1024 * 1024)
-    else
-        try std.fs.File.stdin().readToEndAlloc(gpa, 1024 * 1024);
+        try Io.Dir.readFileAlloc(.cwd(), io, args[1], gpa, .limited(MAX_INPUT_BYTES))
+    else blk: {
+        var stdin_reader = Io.File.stdin().reader(io, &.{});
+        break :blk try stdin_reader.interface.allocRemaining(gpa, .limited(MAX_INPUT_BYTES));
+    };
     defer gpa.free(input_bytes);
 
     const module_name = detectModule(input_bytes) catch |err| {
-        try writeError(err);
+        try writeError(io, err);
         return;
     };
 
     if (std.mem.eql(u8, module_name, "wood_column")) {
         const inputs = parseColumnInputs(input_bytes) catch |err| {
-            try writeError(err);
+            try writeError(io, err);
             return;
         };
         const outputs = wood_column.compute(inputs) catch |err| {
-            try writeError(err);
+            try writeError(io, err);
             return;
         };
-        try writeColumnOutputs(inputs, outputs);
+        try writeColumnOutputs(io, inputs, outputs);
     } else if (std.mem.eql(u8, module_name, "spread_footing")) {
         const inputs = parseFootingInputs(input_bytes) catch |err| {
-            try writeError(err);
+            try writeError(io, err);
             return;
         };
         const outputs = spread_footing.compute(inputs) catch |err| {
-            try writeError(err);
+            try writeError(io, err);
             return;
         };
-        try writeFootingOutputs(outputs);
+        try writeFootingOutputs(io, outputs);
     } else {
         const inputs = parseInputs(input_bytes) catch |err| {
-            try writeError(err);
+            try writeError(io, err);
             return;
         };
         const outputs = wood_beam.compute(inputs) catch |err| {
-            try writeError(err);
+            try writeError(io, err);
             return;
         };
-        try writeOutputs(inputs, outputs);
+        try writeOutputs(io, inputs, outputs);
     }
 }
 
@@ -291,9 +295,9 @@ fn parseColumnInputs(bytes: []const u8) ParseError!wood_column.Inputs {
     return inputs;
 }
 
-fn writeColumnOutputs(inputs: wood_column.Inputs, out: wood_column.Outputs) !void {
+fn writeColumnOutputs(io: Io, inputs: wood_column.Inputs, out: wood_column.Outputs) !void {
     var stdout_buffer: [16384]u8 = undefined;
-    var stdout_writer = std.fs.File.stdout().writer(&stdout_buffer);
+    var stdout_writer = Io.File.stdout().writer(io, &stdout_buffer);
     const w = &stdout_writer.interface;
 
     const status_str = if (out.overall_status == .pass) "pass" else "fail";
@@ -433,17 +437,17 @@ fn writeColumnOutputs(inputs: wood_column.Inputs, out: wood_column.Outputs) !voi
     try w.flush();
 }
 
-fn writeError(err: anytype) !void {
+fn writeError(io: Io, err: anytype) !void {
     var stdout_buffer: [4096]u8 = undefined;
-    var stdout_writer = std.fs.File.stdout().writer(&stdout_buffer);
+    var stdout_writer = Io.File.stdout().writer(io, &stdout_buffer);
     const w = &stdout_writer.interface;
     try w.print("{{\"error\": \"{s}\"}}\n", .{@errorName(err)});
     try w.flush();
 }
 
-fn writeOutputs(inputs: wood_beam.Inputs, out: wood_beam.Outputs) !void {
+fn writeOutputs(io: Io, inputs: wood_beam.Inputs, out: wood_beam.Outputs) !void {
     var stdout_buffer: [16384]u8 = undefined;
-    var stdout_writer = std.fs.File.stdout().writer(&stdout_buffer);
+    var stdout_writer = Io.File.stdout().writer(io, &stdout_buffer);
     const w = &stdout_writer.interface;
 
     const status_str = if (out.overall_status == .pass) "pass" else "fail";
@@ -696,9 +700,9 @@ fn statusStr(s: spread_footing.CheckStatus) []const u8 {
     return if (s == .pass) "pass" else "fail";
 }
 
-fn writeFootingOutputs(out: spread_footing.Outputs) !void {
+fn writeFootingOutputs(io: Io, out: spread_footing.Outputs) !void {
     var stdout_buffer: [32768]u8 = undefined;
-    var stdout_writer = std.fs.File.stdout().writer(&stdout_buffer);
+    var stdout_writer = Io.File.stdout().writer(io, &stdout_buffer);
     const w = &stdout_writer.interface;
 
     try w.print(

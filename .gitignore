@@ -1,4 +1,6 @@
 .zig-cache/
 zig-out/
 local_ref/
+.archive/
+zig-pkg/
 

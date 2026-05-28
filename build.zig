@@ -1,4 +1,5 @@
 const std = @import("std");
+const teak = @import("teak");
 
 pub fn build(b: *std.Build) void {
     const target = blk: {
@@ -35,7 +36,7 @@ pub fn build(b: *std.Build) void {
     });
     b.installArtifact(exe);
 
-    const run_step = b.step("run", "Run the app");
+    const run_step = b.step("run", "Run the CLI app");
     const run_cmd = b.addRunArtifact(exe);
     run_step.dependOn(&run_cmd.step);
     run_cmd.step.dependOn(b.getInstallStep());
@@ -50,28 +51,30 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&b.addRunArtifact(mod_tests).step);
     test_step.dependOn(&b.addRunArtifact(exe_tests).step);
 
-    // --- wgpu UI executable (experimental) ---
-    const wgpu_dep = b.dependency("wgpu-native", .{});
+    // --- TEAK GUI executable (Win32 + wgpu) ---
+    //
+    // One helper call wires teak + platform + gpu modules, links
+    // wgpu-native, and installs wgpu_native.dll alongside the binary.
 
-    const ui_mod = b.createModule(.{
-        .root_source_file = b.path("src/ui/main.zig"),
-        .target = target,
-        .optimize = optimize,
+    const ui_exe = b.addExecutable(.{
+        .name = "zenercalc-ui",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/ui/main.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "zenercalc", .module = mod },
+            },
+        }),
     });
-    ui_mod.addIncludePath(wgpu_dep.path("include/webgpu"));
-    ui_mod.addLibraryPath(wgpu_dep.path("lib"));
-    ui_mod.linkSystemLibrary("wgpu_native.dll", .{});
-
-    const ui_exe = b.addExecutable(.{ .name = "zenercalc-ui", .root_module = ui_mod });
+    teak.linkWin32Wgpu(b, ui_exe, .{});
 
     const install_ui = b.addInstallArtifact(ui_exe, .{});
-    const install_dll = b.addInstallBinFile(wgpu_dep.path("lib/wgpu_native.dll"), "wgpu_native.dll");
 
     const ui_run = b.addRunArtifact(ui_exe);
     ui_run.step.dependOn(&install_ui.step);
-    ui_run.step.dependOn(&install_dll.step);
     if (b.args) |args| ui_run.addArgs(args);
 
-    const ui_step = b.step("ui", "Run ZenerCalc UI (wgpu + Win32)");
+    const ui_step = b.step("ui", "Run ZenerCalc GUI (TEAK + wgpu + Win32)");
     ui_step.dependOn(&ui_run.step);
 }

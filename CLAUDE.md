@@ -133,23 +133,24 @@ we love you, Claude! do your best today
 
 ## Project Overview
 
-ZenerCalc is a structural engineering calculation tool written in Zig, aiming for feature parity with ENERCALC SEL 20 (64 calculation modules). Phase 2 complete (wood beam + wood column + spread footing). Licensed AGPL-3.0.
+ZenerCalc is a structural engineering calculation tool written in Zig, aiming for feature parity with ENERCALC SEL 20 (64 calculation modules). Phase 2 complete (wood beam + wood column + spread footing). Phase 3a in progress: TEAK-based wood beam GUI MVP. Licensed AGPL-3.0.
 
 ## Build Commands
 
 ```bash
-zig build                         # Build for host platform (default: install to zig-out/)
+zig build                         # Build lib + CLI + UI for host platform
 zig build test                    # Run all tests (module + exe test executables)
+zig build ui                      # Build + run the TEAK wood beam GUI
 zig build -Doptimize=ReleaseFast  # Optimized build
 
-# Cross-compilation
+# Cross-compilation (lib + CLI only; UI is Win32-specific for now)
 zig build -Dtarget=x86_64-linux-gnu
 zig build -Dtarget=x86_64-windows-gnu
 zig build -Dtarget=aarch64-linux-gnu
 zig build -Dtarget=aarch64-windows-gnu
 ```
 
-Requires Zig 0.15.2 (minimum).
+Requires Zig 0.16.0 (minimum). Bumped from 0.15.2 when TEAK was added.
 
 ### CLI Usage
 
@@ -158,10 +159,24 @@ echo '{"module":"wood_beam",...}' | zig-out/bin/zenercalc    # stdin
 zig-out/bin/zenercalc input.json                              # file arg
 ```
 
+### GUI Usage
+
+```bash
+zig build ui      # Build and launch the wood beam GUI (Win32 + wgpu)
+```
+
+The GUI is in `src/ui/`:
+- `src/ui/app.zig` — beam calc Model/Msg/update/view (TEA architecture)
+- `src/ui/main.zig` — host loop: Win32 window + wgpu render + input dispatch
+
+The UI consumes the same `wood_beam.compute(Inputs)` entry point as the CLI — no duplication of calculation logic.
+
 ## Architecture
 
 - **src/root.zig** -- Library root, re-exports engine modules as `zenercalc` package
 - **src/main.zig** -- CLI entry point: module dispatch, JSON parse -> compute -> JSON output
+- **src/ui/app.zig** -- TEAK app: Model (5 numeric TextField(16) + last Outputs), Msg, update, view for wood beam MVP
+- **src/ui/main.zig** -- TEAK host loop: Win32 window + wgpu render, double-buffered CmdBuffer, input dispatch
 - **src/engine/math.zig** -- RectSection (strong + weak axis, radius of gyration), Load union, analyzeSimpleBeam (51-point sweep)
 - **src/engine/loads.zig** -- LoadType, LoadCase, 21 ASD + 17 LRFD combos, governing/minimum for both
 - **src/engine/materials/wood.zig** -- Species/Grade enums, comptime lumber (20) + glulam (7) tables, ReferenceProps, WoodMaterial union
@@ -197,7 +212,8 @@ Target editions: IBC 2024, ASCE 7-22, ACI 318-19, AISC 360-22, NDS 2024, SDPWS 2
 
 ## Dependencies
 
-Phase 2: Zero external dependencies. Pure Zig computation + std.json for CLI I/O.
+- **Lib + CLI**: Zero external dependencies. Pure Zig computation + std.json for CLI I/O.
+- **UI**: TEAK (path dep at `../teak`). TEAK pulls in wgpu-native prebuilts lazily when the Win32+wgpu backend is linked. We own TEAK and co-evolve it — gaps found while building zenercalc UIs get filed as TEAK issues and either worked around or fixed upstream.
 
 ## Testing Strategy
 

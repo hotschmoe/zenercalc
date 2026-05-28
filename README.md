@@ -8,9 +8,9 @@ Built from scratch in Zig. Zero bloat. Every formula cites its code section. All
 
 ---
 
-## Current Status: Phase 2 Complete
+## Current Status: Phase 3a (GUI MVP)
 
-Three calculation modules are implemented and functional:
+Three calculation modules + a TEAK-based wood beam GUI MVP:
 
 **Wood Beam (NDS 2018):**
 - Sawn lumber (5 species x 4 grades) and glulam (7 stress classes)
@@ -35,24 +35,29 @@ Three calculation modules are implemented and functional:
 - Overturning and sliding stability checks
 - ASCE 7-22 ASD (21 combos) for bearing/stability, LRFD (17 combos) for structural design
 
-All modules use CLI with JSON-in/JSON-out.
+All modules ship with a CLI (JSON-in/JSON-out) and the wood beam module now ships a desktop GUI as well.
+
+**Wood Beam GUI (Phase 3a MVP — Win32 + wgpu via TEAK):**
+- Five-field form: span, width, depth, dead load, live load
+- Pre-filled with the 2x10 DF-L No.2 floor-joist demo (12 ft, 15 plf DL, 40 plf LL)
+- Click Compute -> governing combo, adjusted Fb'/Fv'/E', max M/V, deflections, DCRs, PASS/FAIL banner
+- Hard-coded material (DF-L No.2 sawn lumber) and NDS factor defaults; full material picker + factor inputs land in subsequent milestones
 
 ### Quick Start
 
 ```bash
-zig build
+zig build         # build lib + CLI + UI
+zig build ui      # build and launch the wood beam GUI
 
-# Wood beam
+# CLI examples
 echo '{"module":"wood_beam","span_ft":12,"material":{"type":"sawn_lumber","species":"DF-L","grade":"No.2"},"width_in":1.5,"depth_in":9.25,"dead_load_plf":15,"live_load_plf":40,"include_self_weight":true}' | zig-out/bin/zenercalc
 
-# Wood column
 echo '{"module":"wood_column","height_ft":10,"width_in":5.5,"depth_in":5.5,"material":{"type":"sawn_lumber","species":"DF-L","grade":"No.2"},"axial_dead_lb":5000,"axial_live_lb":10000}' | zig-out/bin/zenercalc
 
-# Spread footing
 echo '{"module":"spread_footing","length_ft":8,"width_ft":8,"thickness_in":18,"c1_in":18,"c2_in":18,"concrete_strength":"4000","rebar_grade":"60","bar_size":"#5","axial_dead_lb":80000,"axial_live_lb":60000,"allowable_bearing_psf":3000}' | zig-out/bin/zenercalc
 ```
 
-Output is pretty-printed JSON with design properties, adjustment factors, actual stresses, and pass/fail status for each design check.
+CLI output is pretty-printed JSON with design properties, adjustment factors, actual stresses, and pass/fail status for each design check.
 
 ---
 
@@ -67,7 +72,9 @@ Output is pretty-printed JSON with design properties, adjustment factors, actual
 
 ## Zig Version
 
-**Target: Zig 0.15.2** (minimum)
+**Target: Zig 0.16.0** (minimum)
+
+Bumped from 0.15.2 when TEAK was wired in for the GUI; TEAK requires 0.16. The CLI was migrated to the 0.16 `std.Io` + `std.process.Init` APIs in the same milestone.
 
 ---
 
@@ -121,11 +128,11 @@ Code year is configurable per-project. The rule engine applies the correct editi
 
 ## Dependencies
 
-**Phase 1: Zero external dependencies.** Pure Zig, no C interop.
+**Lib + CLI**: Zero external dependencies. Pure Zig, comptime-baked material tables, `std.json` for I/O.
 
-All computation uses comptime-baked material tables and pure Zig math. The CLI uses only `std.json` and `std.fs`.
+**GUI**: [TEAK](../teak) (TEA + command-buffer GUI framework for Zig). Sibling repo, declared as a path dependency. TEAK pulls in wgpu-native prebuilts lazily when the Win32 backend is linked. We own TEAK and co-evolve it — gaps surfaced while building zenercalc UIs get filed as TEAK issues.
 
-Future phases will add C dependencies (SQLite, GLFW, FreeType, libharu) compiled from source via `build.zig`, each with a Zig rewrite timeline. See SPEC.md for full dependency analysis.
+Future phases may add C dependencies (SQLite, libharu) compiled from source via `build.zig`, each with a Zig rewrite timeline. See SPEC.md for full dependency analysis.
 
 ---
 
@@ -216,10 +223,13 @@ zenercalc/
 │   │   └── codes/
 │   │       ├── nds2018.zig       # NDS 2018 adjustment factors + design checks
 │   │       └── aci318.zig        # ACI 318-19 shear, flexure, development length
-│   └── modules/
-│       ├── wood_beam.zig         # Inputs/Outputs/compute() for wood beams
-│       ├── wood_column.zig       # Inputs/Outputs/compute() for wood columns
-│       └── spread_footing.zig    # Inputs/Outputs/compute() for spread footings
+│   ├── modules/
+│   │   ├── wood_beam.zig         # Inputs/Outputs/compute() for wood beams
+│   │   ├── wood_column.zig       # Inputs/Outputs/compute() for wood columns
+│   │   └── spread_footing.zig    # Inputs/Outputs/compute() for spread footings
+│   └── ui/
+│       ├── app.zig               # TEAK Model/Msg/update/view for wood beam GUI
+│       └── main.zig              # TEAK host loop (Win32 + wgpu)
 ├── data/
 │   ├── nds_lumber_2018.json      # NDS Table 4A audit trail (5 species x 4 grades)
 │   ├── nds_glulam_2018.json      # NDS Table 5A/5B audit trail (7 stress classes)
