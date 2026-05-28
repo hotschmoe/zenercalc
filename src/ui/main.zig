@@ -178,19 +178,14 @@ pub fn main() !void {
     std.debug.print("ZenerCalc UI exiting.\n", .{});
 }
 
-/// Map the focused field enum to the cmd-index of its text_input in this
-/// frame's buffer. The view emits inputs in declaration order (span,
-/// width, depth, dead, live), so the Nth text_input is field N.
+/// Map the focused field tag to the cmd-index of its text_input in
+/// this frame's buffer. View emits inputs in declaration order; the
+/// app exposes that ordering via focusedTextInputOrdinal so the host
+/// doesn't have to track it.
 fn focusIndexFor(cmds: []const teak.Cmd(App.Msg), focused: ?App.FocusField) ?usize {
     const f = focused orelse return null;
-    const target: u8 = switch (f) {
-        .span => 0,
-        .width => 1,
-        .depth => 2,
-        .dead => 3,
-        .live => 4,
-    };
-    var n: u8 = 0;
+    const target = App.focusedTextInputOrdinal(f);
+    var n: usize = 0;
     for (cmds, 0..) |c, i| {
         if (c == .text_input) {
             if (n == target) return i;

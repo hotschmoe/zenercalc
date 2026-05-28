@@ -1,32 +1,64 @@
-//! ZenerCalc TEAK app: wood beam calculator (MVP).
+//! ZenerCalc TEAK app: wood beam calculator (MVP + point loads).
 //!
-//! Composes 5 TextField(16) inputs (span, width, depth, dead, live)
-//! with AppLevel state (focus + last_outputs + last_error). The
-//! Compute Msg parses each field, calls wood_beam.compute, and
-//! stashes the Outputs in the Model for the next view pass.
+//! Composes 5 base TextField(16) inputs (span, width, depth, dead, live)
+//! plus a fixed-capacity list of up to 8 point loads. Each point load
+//! owns two TextField(16) (P, a) and a cycling load_type button.
 //!
-//! MVP scope:
+//! Why not teak.ComponentList for the point-load list? ComponentList
+//! routes child msgs into Child.update, which can't reach AppLevel
+//! state (focused, last_outputs). Focus on a row-internal input would
+//! need to round-trip through Child.update and then somehow notify
+//! AppLevel. Doing it manually here is straightforward: keep
+//! [8]PointLoadModel on AppLevel, expose a single `.point_text` Msg
+//! that carries {idx, field, TextField.Msg}, and fan out in
+//! AppLevel.update.
+//!
+//! MVP-of-3d scope:
 //!   - Hard-coded material: DF-L No.2 sawn lumber
-//!   - Hard-coded NDS factor inputs: dry / normal temp / no incising /
-//!     single member / compression edge braced / L/360 LL / L/240 TL
-//!   - No point loads, no diagram rendering, no material picker
+//!   - Hard-coded NDS factor inputs: dry / normal / single member / L/360 / L/240
+//!   - Distributed loads + up to 8 point loads
+//!   - Load type per point load cycles via button (no dropdown in TEAK yet)
 //!
-//! Phase 2 will add the material picker; Phase 3 the factor inputs;
-//! Phase 4 the diagram (needs a TEAK canvas/line-chart widget — see
-//! TEAK issue tracker).
+//! Later phases: 3b material picker, 3c factor inputs, 3e diagrams.
 
 const std = @import("std");
 const teak = @import("teak");
 const zenercalc = @import("zenercalc");
 
 const wood_beam = zenercalc.wood_beam;
+const loads_mod = zenercalc.loads;
 
 const TF = teak.TextField(16);
 
-pub const FocusField = enum { span, width, depth, dead, live };
+pub const PointFieldKind = enum { p, a };
 
-/// UI-side parse / validation error. Distinct from wood_beam.ComputeError
-/// so we can attribute parse failures to the specific input field.
+/// Where keyboard input is currently directed. Tagged union — the
+/// indexed variants point into AppLevel.point_loads.
+pub const FocusField = union(enum) {
+    span,
+    width,
+    depth,
+    dead,
+    live,
+    point_p: usize,
+    point_a: usize,
+};
+
+pub const PointLoadModel = struct {
+    p: TF.Model = .{},
+    a: TF.Model = .{},
+    load_type: loads_mod.LoadType = .live,
+};
+
+/// One generic Msg carries any text-edit op on any point-load field.
+/// Saves the 16x4 explosion of per-field-per-op Msg variants we'd need
+/// with the canonical Components(.{.point_p_0 = TF, ...}) approach.
+pub const PointTextOp = struct {
+    idx: usize,
+    field: PointFieldKind,
+    op: TF.Msg,
+};
+
 pub const UiError = enum {
     none,
     invalid_span,
@@ -34,6 +66,8 @@ pub const UiError = enum {
     invalid_depth,
     invalid_dead,
     invalid_live,
+    invalid_point_load_p,
+    invalid_point_load_a,
     no_loads,
     invalid_section,
     material_not_found,
@@ -43,11 +77,17 @@ const AppLevel = struct {
     focused: ?FocusField = null,
     last_outputs: ?wood_beam.Outputs = null,
     last_error: UiError = .none,
+    point_loads: [wood_beam.max_point_loads]PointLoadModel = [_]PointLoadModel{.{}} ** wood_beam.max_point_loads,
+    point_load_count: u8 = 0,
 
     pub const Msg = union(enum) {
         focus_set: FocusField,
         focus_clear,
         compute,
+        add_point_load,
+        remove_point_load: usize,
+        cycle_point_load_type: usize,
+        point_text: PointTextOp,
     };
 
     pub fn update(model: anytype, msg: @This().Msg) void {
@@ -55,6 +95,41 @@ const AppLevel = struct {
             .focus_set => |f| model.focused = f,
             .focus_clear => model.focused = null,
             .compute => doCompute(model),
+            .add_point_load => {
+                if (model.point_load_count >= wood_beam.max_point_loads) return;
+                model.point_loads[model.point_load_count] = .{};
+                model.point_load_count += 1;
+            },
+            .remove_point_load => |i| {
+                if (i >= model.point_load_count) return;
+                var j = i;
+                while (j + 1 < model.point_load_count) : (j += 1) {
+                    model.point_loads[j] = model.point_loads[j + 1];
+                }
+                model.point_load_count -= 1;
+                // Drop focus if it pointed at a now-shifted/removed row.
+                if (model.focused) |f| switch (f) {
+                    .point_p => |fi| if (fi >= model.point_load_count) {
+                        model.focused = null;
+                    },
+                    .point_a => |fi| if (fi >= model.point_load_count) {
+                        model.focused = null;
+                    },
+                    else => {},
+                };
+            },
+            .cycle_point_load_type => |i| {
+                if (i >= model.point_load_count) return;
+                model.point_loads[i].load_type = cycleLoadType(model.point_loads[i].load_type);
+            },
+            .point_text => |t| {
+                if (t.idx >= model.point_load_count) return;
+                const field_ptr: *TF.Model = switch (t.field) {
+                    .p => &model.point_loads[t.idx].p,
+                    .a => &model.point_loads[t.idx].a,
+                };
+                TF.update(field_ptr, t.op);
+            },
         }
     }
 };
@@ -72,10 +147,6 @@ pub const Msg = Composed.Msg;
 pub const update = Composed.update;
 
 // ── Defaults ──────────────────────────────────────────────────────
-//
-// 2x10 DF-L No.2 floor joist fixture (tests/conformance/wood_beam_enercalc.json
-// case 1). Pre-fills the form so the user can click Compute immediately
-// and see a known-good result.
 
 pub fn initialModel() Model {
     var m: Model = .{};
@@ -93,6 +164,18 @@ fn seedField(f: *TF.Model, s: []const u8) void {
     f.cursor = s.len;
 }
 
+fn cycleLoadType(t: loads_mod.LoadType) loads_mod.LoadType {
+    return switch (t) {
+        .dead => .live,
+        .live => .live_roof,
+        .live_roof => .snow,
+        .snow => .rain,
+        .rain => .wind,
+        .wind => .seismic,
+        .seismic => .dead,
+    };
+}
+
 // ── Compute pipeline ──────────────────────────────────────────────
 
 fn parseF64(buf: []const u8) ?f64 {
@@ -107,15 +190,22 @@ fn doCompute(model: anytype) void {
     const dead = parseF64(model.dead.content()) orelse return setErr(model, .invalid_dead);
     const live = parseF64(model.live.content()) orelse return setErr(model, .invalid_live);
 
-    const inputs = wood_beam.Inputs{
+    var inputs = wood_beam.Inputs{
         .span_ft = span,
         .width_in = width,
         .depth_in = depth,
         .material = .{ .sawn_lumber = .{ .species = .douglas_fir_larch, .grade = .no2 } },
         .dead_load_plf = dead,
         .live_load_plf = live,
-        // All other fields take their defaults (see wood_beam.Inputs).
     };
+
+    // Pack point loads. Parse failure on any row aborts the whole compute.
+    for (model.point_loads[0..model.point_load_count], 0..) |row, i| {
+        const p = parseF64(row.p.content()) orelse return setErr(model, .invalid_point_load_p);
+        const a = parseF64(row.a.content()) orelse return setErr(model, .invalid_point_load_a);
+        inputs.point_loads[i] = .{ .p_lb = p, .a_ft = a, .load_type = row.load_type };
+    }
+    inputs.point_load_count = model.point_load_count;
 
     const out = wood_beam.compute(inputs) catch |err| {
         return setErr(model, switch (err) {
@@ -143,17 +233,20 @@ pub fn view(m: *const Model, cb: anytype) void {
     cb.textMuted("DF-L No.2 sawn lumber, simple span, NDS 2018 ASD. Defaults: dry / normal / single member / L/360 LL / L/240 TL.");
     cb.divider();
 
-    // Two-column: inputs left, results right.
     cb.pushGroup(.{ .direction = .horizontal, .padding = 0, .gap = 24 });
 
     // ── Inputs column ──
     cb.pushGroup(.{ .direction = .vertical, .padding = 0, .gap = 8, .flex = 1 });
+
     cb.heading("Inputs");
     fieldRow(cb, &m.span, Msg{ .focus_set = .span }, "Span", "ft");
     fieldRow(cb, &m.width, Msg{ .focus_set = .width }, "Width", "in");
     fieldRow(cb, &m.depth, Msg{ .focus_set = .depth }, "Depth", "in");
     fieldRow(cb, &m.dead, Msg{ .focus_set = .dead }, "Dead load", "plf");
     fieldRow(cb, &m.live, Msg{ .focus_set = .live }, "Live load", "plf");
+
+    renderPointLoadSection(m, cb);
+
     cb.button(Msg{ .compute = {} }, "Compute");
     cb.popGroup();
 
@@ -177,6 +270,40 @@ fn fieldRow(cb: anytype, field: *const TF.Model, focus_msg: Msg, label: []const 
     cb.pushFormRow(.{ .label = label, .units = units });
     cb.textInputSelected(focus_msg, field.content(), field.cursor, field.selection_anchor, cb.theme.text_input);
     cb.popFormRow();
+}
+
+fn renderPointLoadSection(m: *const Model, cb: anytype) void {
+    const a = cb.arena.allocator();
+    cb.divider();
+    cb.heading(fmt(a, "Point loads ({d}/{d})", .{ m.point_load_count, wood_beam.max_point_loads }));
+
+    for (m.point_loads[0..m.point_load_count], 0..) |*row, i| {
+        cb.pushGroup(.{ .direction = .horizontal, .padding = 0, .gap = 6 });
+        cb.text("P =");
+        cb.textInputSelected(
+            Msg{ .focus_set = .{ .point_p = i } },
+            row.p.content(),
+            row.p.cursor,
+            row.p.selection_anchor,
+            cb.theme.text_input,
+        );
+        cb.text("lb  at a =");
+        cb.textInputSelected(
+            Msg{ .focus_set = .{ .point_a = i } },
+            row.a.content(),
+            row.a.cursor,
+            row.a.selection_anchor,
+            cb.theme.text_input,
+        );
+        cb.text("ft  type:");
+        cb.button(Msg{ .cycle_point_load_type = i }, @tagName(row.load_type));
+        cb.button(Msg{ .remove_point_load = i }, "x");
+        cb.popGroup();
+    }
+
+    if (m.point_load_count < wood_beam.max_point_loads) {
+        cb.button(Msg{ .add_point_load = {} }, "+ Add point load");
+    }
 }
 
 fn renderResults(cb: anytype, out: *const wood_beam.Outputs) void {
@@ -223,8 +350,6 @@ fn renderResults(cb: anytype, out: *const wood_beam.Outputs) void {
     cb.text(fmt(a, "Defl TL DCR:   {d:.3}  [{s}]", .{ out.dcr_deflection_tl, statusStr(out.deflection_tl_status) }));
 }
 
-/// Format with arena fallback. Allocation failure inside view should
-/// not crash the UI; emit a placeholder so the frame still renders.
 fn fmt(a: std.mem.Allocator, comptime f: []const u8, args: anytype) []const u8 {
     return std.fmt.allocPrint(a, f, args) catch "(fmt failed)";
 }
@@ -244,17 +369,15 @@ fn errorMessage(e: UiError) []const u8 {
         .invalid_depth => "Invalid depth: enter a positive number (in).",
         .invalid_dead => "Invalid dead load: enter a number (plf).",
         .invalid_live => "Invalid live load: enter a number (plf).",
-        .no_loads => "No loads applied. Add a dead or live load.",
+        .invalid_point_load_p => "Invalid point load: enter a number for P (lb).",
+        .invalid_point_load_a => "Invalid point load: enter a number for a (ft from left).",
+        .no_loads => "No loads applied. Add a dead/live load or a point load.",
         .invalid_section => "Section dimensions must be positive.",
         .material_not_found => "Material lookup failed.",
     };
 }
 
 // ── Host-side key routing ─────────────────────────────────────────
-//
-// The host loop reads input.chars / input.keys each frame and asks
-// the app where to send them based on Model.focused. None of this
-// logic lives in update() — keeps the focus rules in one place.
 
 pub fn keyCharMsg(m: *const Model, c: u8) ?Msg {
     const f = m.focused orelse return null;
@@ -264,6 +387,8 @@ pub fn keyCharMsg(m: *const Model, c: u8) ?Msg {
         .depth => teak.textFieldChar(Msg, "depth", c),
         .dead => teak.textFieldChar(Msg, "dead", c),
         .live => teak.textFieldChar(Msg, "live", c),
+        .point_p => |i| pointTextMsg(i, .p, .{ .char = c }),
+        .point_a => |i| pointTextMsg(i, .a, .{ .char = c }),
     };
 }
 
@@ -275,7 +400,27 @@ pub fn keySpecialMsg(m: *const Model, key: teak.SpecialKey) ?Msg {
         .depth => teak.textFieldSpecial(Msg, "depth", key),
         .dead => teak.textFieldSpecial(Msg, "dead", key),
         .live => teak.textFieldSpecial(Msg, "live", key),
+        .point_p => |i| pointSpecial(i, .p, key),
+        .point_a => |i| pointSpecial(i, .a, key),
     };
+}
+
+fn pointTextMsg(idx: usize, field: PointFieldKind, op: TF.Msg) Msg {
+    return Msg{ .point_text = .{ .idx = idx, .field = field, .op = op } };
+}
+
+fn pointSpecial(idx: usize, field: PointFieldKind, key: teak.SpecialKey) ?Msg {
+    const op: TF.Msg = switch (key) {
+        .backspace => .backspace,
+        .left => .cursor_left,
+        .right => .cursor_right,
+        .shift_left => .select_left,
+        .shift_right => .select_right,
+        .ctrl_a => .select_all,
+        .escape => .select_none,
+        else => return null,
+    };
+    return pointTextMsg(idx, field, op);
 }
 
 pub fn keyNeedsClipboard(key: teak.SpecialKey) bool {
@@ -290,6 +435,8 @@ pub fn focusedSelection(m: *const Model) []const u8 {
         .depth => m.depth.selectionText(),
         .dead => m.dead.selectionText(),
         .live => m.live.selectionText(),
+        .point_p => |i| if (i < m.point_load_count) m.point_loads[i].p.selectionText() else "",
+        .point_a => |i| if (i < m.point_load_count) m.point_loads[i].a.selectionText() else "",
     };
 }
 
@@ -301,6 +448,8 @@ pub fn pasteMsg(m: *const Model, bytes: []const u8) ?Msg {
         .depth => teak.textFieldReplaceSelection(Msg, "depth", bytes),
         .dead => teak.textFieldReplaceSelection(Msg, "dead", bytes),
         .live => teak.textFieldReplaceSelection(Msg, "live", bytes),
+        .point_p => |i| pointTextMsg(i, .p, .{ .replace_selection = bytes }),
+        .point_a => |i| pointTextMsg(i, .a, .{ .replace_selection = bytes }),
     };
 }
 
@@ -312,6 +461,26 @@ pub fn backspaceMsg(m: *const Model) ?Msg {
         .depth => Msg{ .depth = .backspace },
         .dead => Msg{ .dead = .backspace },
         .live => Msg{ .live = .backspace },
+        .point_p => |i| pointTextMsg(i, .p, .backspace),
+        .point_a => |i| pointTextMsg(i, .a, .backspace),
+    };
+}
+
+/// Translate a focused field to the Nth text_input cmd in the current
+/// frame. View emits inputs in declaration order: span, width, depth,
+/// dead, live, then per-row (p, a) for each visible point load. So:
+///   span=0 width=1 depth=2 dead=3 live=4
+///   point_p[i] = 5 + 2*i
+///   point_a[i] = 5 + 2*i + 1
+pub fn focusedTextInputOrdinal(f: FocusField) usize {
+    return switch (f) {
+        .span => 0,
+        .width => 1,
+        .depth => 2,
+        .dead => 3,
+        .live => 4,
+        .point_p => |i| 5 + 2 * i,
+        .point_a => |i| 5 + 2 * i + 1,
     };
 }
 
@@ -327,7 +496,6 @@ test "initialModel: defaults parse and compute to PASS" {
 
 test "doCompute: invalid span sets error" {
     var m: Model = .{};
-    // span is empty by default — parseF64 returns null.
     doCompute(&m);
     try std.testing.expectEqual(UiError.invalid_span, m.last_error);
     try std.testing.expect(m.last_outputs == null);
@@ -340,4 +508,81 @@ test "focus + char routing: typing into width field appends to width buffer" {
     update(&m, msg);
     try std.testing.expectEqualStrings("7", m.width.content());
     try std.testing.expectEqualStrings("", m.span.content());
+}
+
+test "add_point_load: increments count and zeroes the new slot" {
+    var m: Model = .{};
+    update(&m, .add_point_load);
+    update(&m, .add_point_load);
+    try std.testing.expectEqual(@as(u8, 2), m.point_load_count);
+    try std.testing.expectEqualStrings("", m.point_loads[0].p.content());
+    try std.testing.expectEqual(loads_mod.LoadType.live, m.point_loads[0].load_type);
+}
+
+test "add_point_load: respects capacity ceiling" {
+    var m: Model = .{};
+    for (0..wood_beam.max_point_loads + 3) |_| update(&m, .add_point_load);
+    try std.testing.expectEqual(@as(u8, wood_beam.max_point_loads), m.point_load_count);
+}
+
+test "remove_point_load: shifts tail down + clears stale focus" {
+    var m: Model = .{};
+    update(&m, .add_point_load);
+    update(&m, .add_point_load);
+    update(&m, .add_point_load);
+    // Type 'A' into point load 2's P field.
+    m.focused = .{ .point_p = 2 };
+    update(&m, keyCharMsg(&m, 'A').?);
+    try std.testing.expectEqualStrings("A", m.point_loads[2].p.content());
+
+    // Remove row 0 -> row 2's "A" shifts to row 1; focus on idx 2 is now stale.
+    update(&m, .{ .remove_point_load = 0 });
+    try std.testing.expectEqual(@as(u8, 2), m.point_load_count);
+    try std.testing.expectEqualStrings("A", m.point_loads[1].p.content());
+    try std.testing.expectEqual(@as(?FocusField, null), m.focused);
+}
+
+test "point_text routing: char goes to indexed field" {
+    var m: Model = .{};
+    update(&m, .add_point_load);
+    m.focused = .{ .point_a = 0 };
+    update(&m, keyCharMsg(&m, '5').?);
+    update(&m, keyCharMsg(&m, '.').?);
+    update(&m, keyCharMsg(&m, '5').?);
+    try std.testing.expectEqualStrings("5.5", m.point_loads[0].a.content());
+}
+
+test "cycle_point_load_type: walks the enum" {
+    var m: Model = .{};
+    update(&m, .add_point_load);
+    try std.testing.expectEqual(loads_mod.LoadType.live, m.point_loads[0].load_type);
+    update(&m, .{ .cycle_point_load_type = 0 });
+    try std.testing.expectEqual(loads_mod.LoadType.live_roof, m.point_loads[0].load_type);
+    for (0..6) |_| update(&m, .{ .cycle_point_load_type = 0 });
+    // 6 more cycles from live_roof => snow, rain, wind, seismic, dead, live
+    try std.testing.expectEqual(loads_mod.LoadType.live, m.point_loads[0].load_type);
+}
+
+test "doCompute with point load: result differs from distributed-only" {
+    var m_base = initialModel();
+    doCompute(&m_base);
+    const m_base_moment = m_base.last_outputs.?.max_moment_ft_lb;
+
+    var m_pt = initialModel();
+    update(&m_pt, .add_point_load);
+    seedField(&m_pt.point_loads[0].p, "500");
+    seedField(&m_pt.point_loads[0].a, "6");
+    doCompute(&m_pt);
+
+    try std.testing.expectEqual(UiError.none, m_pt.last_error);
+    try std.testing.expect(m_pt.last_outputs != null);
+    try std.testing.expect(m_pt.last_outputs.?.max_moment_ft_lb > m_base_moment);
+}
+
+test "doCompute with invalid point load: surfaces parse error" {
+    var m = initialModel();
+    update(&m, .add_point_load);
+    // Leave point_loads[0].p empty -> parse fails.
+    doCompute(&m);
+    try std.testing.expectEqual(UiError.invalid_point_load_p, m.last_error);
 }
